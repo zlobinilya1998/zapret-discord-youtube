@@ -32,6 +32,11 @@ if "%~1"=="load_youtube_ws" (
     exit /b
 )
 
+if "%~1"=="load_wow" (
+    call :wow_status
+    exit /b
+)
+
 if "%~1"=="load_user_lists" (
     call :load_user_lists
     exit /b
@@ -280,7 +285,9 @@ if not defined selectedFile (
 )
 
 :: Parsing args
+call :game_switch_status
 call :youtube_ws_status
+call :wow_status
 set "args=--chdir"
 set "capture=0"
 set QUOTE="
@@ -310,6 +317,11 @@ for /f "usebackq tokens=*" %%a in ("!selectedFile!") do (
         set "line=!line:%%GameFilter%%=%GameFilter%!"
         set "line=!line:%%GameFilterTCP%%=%GameFilterTCP%!"
         set "line=!line:%%GameFilterUDP%%=%GameFilterUDP%!"
+        set "line=!line:%%WF_TCP%%=%WF_TCP%!"
+        set "line=!line:%%WF_UDP%%=%WF_UDP%!"
+        set "line=!line:%%WOW_PORTS%%=%WOW_PORTS%!"
+        set "line=!line:%%WOW_TCP_PORTS%%=%WOW_TCP_PORTS%!"
+        set "line=!line:%%WoWProfile%%=%WoWProfile%!"
         set "line=!line:%%YoutubeWSOptions%%=%YoutubeWSOptions%!"
         set "line=!line:%%YoutubeWSProfile%%=%YoutubeWSProfile%!"
         set "args=!args! !line!"
@@ -874,6 +886,23 @@ exit /b
     echo udp=%GameFilterUDPRange%
 )
 exit /b
+
+
+:: WHITEMANE WOW ========================
+:wow_status
+:: Shared capture ports and profiles for every general*.bat and service install.
+set "WOW_PORTS=1119,3724,8085"
+:: Realm port observed in the 3.3.5 client; do not add it to UDP.
+set "WOW_TCP_PORTS=%WOW_PORTS%,40002"
+set "WF_TCP=80,443,2053,2083,2087,2096,8443,%WOW_TCP_PORTS%"
+if defined GameFilterTCP if not "%GameFilterTCP%"=="0" set "WF_TCP=%WF_TCP%,%GameFilterTCP%"
+set "WF_UDP=443,19294-19344,50000-50100,%WOW_PORTS%"
+if defined GameFilterUDP if not "%GameFilterUDP%"=="0" set "WF_UDP=%WF_UDP%,%GameFilterUDP%"
+
+:: Keep the dedicated profiles before the strategy-specific GameFilter profiles.
+set "WoWProfile=--name="Whitemane WoW TCP" --filter-tcp=%WOW_TCP_PORTS% --import=i --out-range=-n4 --payload=unknown --lua-desync=fake:blob=stun2:tcp_ts=-600000:repeats=8:payload=all --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8:payload=all --lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum:payload=all --new"
+set "WoWProfile=%WoWProfile% --name="Whitemane WoW UDP" --filter-udp=%WOW_PORTS% --import=i --out-range=-n4 --payload=all --lua-desync=fake:blob=ACTIVE_GAME:repeats=10:payload=all --new"
+exit /b 0
 
 
 :: YOUTUBE WS ===========================

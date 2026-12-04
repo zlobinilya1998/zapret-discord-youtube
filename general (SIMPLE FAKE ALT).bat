@@ -6,6 +6,7 @@ cd /d "%~dp0"
 call service.bat status_zapret
 call service.bat check_updates
 call service.bat load_game_filter
+call service.bat load_wow
 call service.bat load_youtube_ws
 call service.bat load_user_lists
 echo:
@@ -15,7 +16,7 @@ set "LISTS=%~dp0lists\"
 set "LUA=%~dp0lua\"
 cd /d %BIN%
 
-start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2096,8443,%GameFilterTCP% --wf-udp-out=443,19294-19344,50000-50100,%GameFilterUDP% %YoutubeWSOptions% ^
+start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=%WF_TCP% --wf-udp-out=%WF_UDP% %YoutubeWSOptions% ^
 
 --lua-init=@"%LUA%blobs.lua" ^
 --lua-init=@"%LUA%zapret-lib.lua" ^
@@ -90,6 +91,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --lua-desync=fake:blob=tls_sferum:tcp_seq=2:tcp_ack=-66000:tcp_ts_up:repeats=6 ^
 --new ^
 
+%WoWProfile% ^
 --name="GameFilter TCP" ^
 --filter-tcp=%GameFilterTCP% ^
 --ipset="%LISTS%ipset-all.txt" ^
