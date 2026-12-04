@@ -15,7 +15,14 @@ set "LISTS=%~dp0lists\"
 set "LUA=%~dp0lua\"
 cd /d %BIN%
 
-start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,1119,2053,2083,2087,2096,3724,8085,8086,8443,%GameFilterTCP% --wf-udp-out=443,19294-19344,50000-50100,%GameFilterUDP% %YoutubeWSOptions% ^
+set "WOW_PORTS=1119,3724,8085"
+set "WF_TCP=80,443,2053,2083,2087,2096,8443,%WOW_PORTS%"
+if defined GameFilterTCP if not "%GameFilterTCP%"=="" if not "%GameFilterTCP%"=="0" set "WF_TCP=%WF_TCP%,%GameFilterTCP%"
+
+set "WF_UDP=443,19294-19344,50000-50100,%WOW_PORTS%"
+if defined GameFilterUDP if not "%GameFilterUDP%"=="" if not "%GameFilterUDP%"=="0" set "WF_UDP=%WF_UDP%,%GameFilterUDP%"
+
+start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=%WF_TCP% --wf-udp-out=%WF_UDP% %YoutubeWSOptions% ^
 
 --blob=zero4:0x00000000 ^
 
@@ -101,8 +108,26 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,1119,2053,2083,2
 --lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum ^
 --new ^
 
+--name="Whitemane WoW TCP" ^
+--filter-tcp=%WOW_PORTS% ^
+--import=i ^
+--out-range=-n4 ^
+--payload=unknown ^
+--lua-desync=fake:blob=stun2:tcp_ts=-600000:repeats=8:payload=all ^
+--lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8:payload=all ^
+--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum:payload=all ^
+--new ^
+
+--name="Whitemane WoW UDP" ^
+--filter-udp=%WOW_PORTS% ^
+--import=i ^
+--out-range=-n4 ^
+--payload=all ^
+--lua-desync=fake:blob=ACTIVE_GAME:repeats=10:payload=all ^
+--new ^
+
 --name="GameFilter TCP" ^
---filter-tcp=1119,3724,8085,8086,%GameFilterTCP% ^
+--filter-tcp=%GameFilterTCP% ^
 --ipset="%LISTS%ipset-all.txt" ^
 --import=i ^
 --out-range=-n4 ^
