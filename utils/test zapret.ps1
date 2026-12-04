@@ -80,17 +80,30 @@ function Add-OrSet {
     if ($dict.Contains($key)) { $dict[$key] = $val } else { $dict.Add($key, $val) }
 }
 
-# Convert raw target value to structured target (supports PING:ip for ping-only targets)
+# Convert raw target value to structured target
+# Supports https://..., PING:ip (ping only) and TCP:host:port (connect check only)
 function Convert-Target {
     param(
         [string]$Name,
         [string]$Value
     )
 
+    $url = $null
+    $pingTarget = $null
+    $tcpTarget = $null
+    $tcpPort = 0
+
     if ($Value -like "PING:*") {
-        $ping = $Value -replace '^PING:\s*', ''
-        $url = $null
-        $pingTarget = $ping
+        $pingTarget = ($Value -replace '^PING:\s*', '').Trim()
+    } elseif ($Value -like "TCP:*") {
+        # TCP:host:port (IPv6 hosts can be bracketed: TCP:[::1]:3724)
+        $spec = ($Value -replace '^TCP:\s*', '').Trim()
+        if ($spec -match '^(?:\[([^\]]+)\]|([^:\s]+)):(\d{1,5})$') {
+            $tcpTarget = if ($matches[1]) { $matches[1] } else { $matches[2] }
+            $tcpPort = [int]$matches[3]
+        } else {
+            Write-Host "[WARN] Invalid TCP target '$Value'. Expected TCP:host:port." -ForegroundColor Yellow
+        }
     } else {
         $url = $Value
         $pingTarget = $url -replace "^https?://", "" -replace "/.*$", ""
@@ -100,6 +113,8 @@ function Convert-Target {
         Name       = $Name
         Url        = $url
         PingTarget = $pingTarget
+        TcpTarget  = $tcpTarget
+        TcpPort    = $tcpPort
     })
 }
 
@@ -814,10 +829,33 @@ try {
                 }
             }
 
+            $tcpResult = "n/a"
+            if ($t.TcpTarget -and $t.TcpPort) {
+                $tcpClient = $null
+                $tcpWatch = [System.Diagnostics.Stopwatch]::StartNew()
+                try {
+                    $tcpClient = New-Object System.Net.Sockets.TcpClient
+                    $tcpAsync = $tcpClient.BeginConnect($t.TcpTarget, [int]$t.TcpPort, $null, $null)
+                    $connected = $tcpAsync.AsyncWaitHandle.WaitOne(3000)
+                    if ($connected -and $tcpClient.Connected) {
+                        $tcpClient.EndConnect($tcpAsync)
+                        $tcpResult = "OK ({0} ms)" -f $tcpWatch.ElapsedMilliseconds
+                    } else {
+                        $tcpResult = "FAIL"
+                    }
+                } catch {
+                    $tcpResult = "FAIL"
+                } finally {
+                    $tcpWatch.Stop()
+                    if ($tcpClient) { $tcpClient.Dispose() }
+                }
+            }
+
             return (New-Object PSObject -Property @{
                 Name       = $t.Name
                 HttpTokens = $httpPieces
                 PingResult = $pingResult
+                TcpResult  = $tcpResult
                 IsUrl      = [bool]$t.Url
             })
         }
@@ -858,7 +896,7 @@ try {
                 $targetResults += $rs.Powershell.EndInvoke($rs.Handle)
             } catch {
                 Write-Host "[WARN] EndInvoke failed for a runspace; treating as failure." -ForegroundColor Yellow
-                $targetResults += [PSCustomObject]@{ Name = 'UNKNOWN'; HttpTokens = @('HTTP:ERROR'); PingResult = 'Timeout'; IsUrl = $true }
+                $targetResults += [PSCustomObject]@{ Name = 'UNKNOWN'; HttpTokens = @('HTTP:ERROR'); PingResult = 'Timeout'; TcpResult = 'n/a'; IsUrl = $true }
             }
             $rs.Powershell.Dispose()
         }
@@ -891,6 +929,15 @@ try {
                 }
                 Write-Host "$($res.PingResult)" -NoNewline -ForegroundColor $pingColor
                 Write-Host ""
+            } elseif ($res.TcpResult -and $res.TcpResult -ne "n/a") {
+                # TCP-only target
+                Write-Host " TCP: " -NoNewline -ForegroundColor DarkGray
+                if ($res.TcpResult -match '^OK') {
+                    $tcpColor = "Cyan"
+                } else {
+                    $tcpColor = "Red"
+                }
+                Write-Host "$($res.TcpResult)" -ForegroundColor $tcpColor
             } else {
                 # Ping-only target
                 Write-Host " Ping: " -NoNewline -ForegroundColor DarkGray
@@ -925,7 +972,7 @@ try {
         if ($res.Type -eq 'standard') {
             foreach ($targetRes in $res.Results) {
                 $config = $res.Config
-                if (-not $analytics.ContainsKey($config)) { $analytics[$config] = @{ OK = 0; ERROR = 0; UNSUP = 0; PingOK = 0; PingFail = 0 } }
+                if (-not $analytics.ContainsKey($config)) { $analytics[$config] = @{ OK = 0; ERROR = 0; UNSUP = 0; TcpOK = 0; TcpFail = 0; PingOK = 0; PingFail = 0 } }
                 if ($targetRes.IsUrl) {
                     foreach ($tok in $targetRes.HttpTokens) {
                         if ($tok -match "OK") { $analytics[$config].OK++ }
@@ -934,7 +981,12 @@ try {
                         elseif ($tok -match "UNSUP") { $analytics[$config].UNSUP++ }
                     }
                 }
-                if ($targetRes.PingResult -ne "Timeout" -and $targetRes.PingResult -ne "n/a") { $analytics[$config].PingOK++ } else { $analytics[$config].PingFail++ }
+                if ($targetRes.TcpResult -and $targetRes.TcpResult -ne "n/a") {
+                    if ($targetRes.TcpResult -match '^OK') { $analytics[$config].TcpOK++ } else { $analytics[$config].TcpFail++ }
+                }
+                if ($targetRes.PingResult -ne "n/a") {
+                    if ($targetRes.PingResult -ne "Timeout") { $analytics[$config].PingOK++ } else { $analytics[$config].PingFail++ }
+                }
             }
         } elseif ($res.Type -eq 'dpi') {
             foreach ($targetRes in $res.Results) {
@@ -963,8 +1015,8 @@ try {
         $a = $analytics[$config]
         $configPadded = $config.PadRight($maxConfigLen)
         if ($a.ContainsKey('PingOK')) {
-            $line = "{0} : HTTP OK: {1,3}, ERR: {2,3}, UNSUP: {3,3}, Ping OK: {4,3}, Fail: {5,3}" -f `
-                $configPadded, $a.OK, $a.ERROR, $a.UNSUP, $a.PingOK, $a.PingFail
+            $line = "{0} : HTTP OK: {1,3}, ERR: {2,3}, UNSUP: {3,3}, TCP OK: {4,3}, Fail: {5,3}, Ping OK: {6,3}, Fail: {7,3}" -f `
+                $configPadded, $a.OK, $a.ERROR, $a.UNSUP, $a.TcpOK, $a.TcpFail, $a.PingOK, $a.PingFail
         } else {
             $line = "{0} : OK: {1,3}, FAIL: {2,3}, UNSUP: {3,3}, BLOCKED: {4,3}" -f `
                 $configPadded, $a.OK, $a.FAIL, $a.UNSUPPORTED, $a.LIKELY_BLOCKED
@@ -972,23 +1024,34 @@ try {
         Write-Host $line -ForegroundColor Yellow
     }
 
-    # Determine best strategy
+    # Determine best strategy (TCP checks are weighted like HTTP OK)
     $bestConfig = $null
-    $maxScore = 0
+    $maxScore = -1
+    $maxTcp = -1
     $maxPing = -1
     foreach ($config in $analytics.Keys) {
         $a = $analytics[$config]
         $score = $a.OK
+        $tcpScore = 0
         $pingScore = 0
+        if ($a.ContainsKey('TcpOK')) {
+            $tcpScore = $a.TcpOK
+            $score += $tcpScore
+        }
         if ($a.ContainsKey('PingOK')) {
             $pingScore = $a.PingOK
         }
         if ($score -gt $maxScore) {
             $maxScore = $score
+            $maxTcp = $tcpScore
             $maxPing = $pingScore
             $bestConfig = $config
         } elseif ($score -eq $maxScore) {
-            if ($pingScore -gt $maxPing) {
+            if ($tcpScore -gt $maxTcp) {
+                $maxTcp = $tcpScore
+                $maxPing = $pingScore
+                $bestConfig = $config
+            } elseif ($tcpScore -eq $maxTcp -and $pingScore -gt $maxPing) {
                 $maxPing = $pingScore
                 $bestConfig = $config
             }
@@ -1028,8 +1091,15 @@ try {
             foreach ($targetRes in $results) {
                 $name = $targetRes.Name.PadRight($maxNameLen)
                 $http = ($targetRes.HttpTokens -join ' ').PadRight($maxHttpLen)
-                $ping = $targetRes.PingResult
-                [void]$resultLines.Add("  $name : $http | Ping: $ping")
+                $parts = @()
+                if (($targetRes.HttpTokens -join ' ').Trim()) { $parts += $http }
+                if ($targetRes.TcpResult -and $targetRes.TcpResult -ne "n/a") {
+                    $parts += "TCP: $($targetRes.TcpResult)"
+                }
+                if ($targetRes.PingResult -and $targetRes.PingResult -ne "n/a") {
+                    $parts += "Ping: $($targetRes.PingResult)"
+                }
+                [void]$resultLines.Add("  $name : $($parts -join ' | ')")
             }
         } elseif ($type -eq 'dpi') {
             foreach ($targetRes in $results) {
@@ -1062,8 +1132,8 @@ try {
         $a = $analytics[$config]
         $configPadded = $config.PadRight($maxConfigLen)
         if ($a.ContainsKey('PingOK')) {
-            $line = "{0} : HTTP OK: {1,3}, ERR: {2,3}, UNSUP: {3,3}, Ping OK: {4,3}, Fail: {5,3}" -f `
-                $configPadded, $a.OK, $a.ERROR, $a.UNSUP, $a.PingOK, $a.PingFail
+            $line = "{0} : HTTP OK: {1,3}, ERR: {2,3}, UNSUP: {3,3}, TCP OK: {4,3}, Fail: {5,3}, Ping OK: {6,3}, Fail: {7,3}" -f `
+                $configPadded, $a.OK, $a.ERROR, $a.UNSUP, $a.TcpOK, $a.TcpFail, $a.PingOK, $a.PingFail
         } else {
             $line = "{0} : OK: {1,3}, FAIL: {2,3}, UNSUP: {3,3}, BLOCKED: {4,3}" -f `
                 $configPadded, $a.OK, $a.FAIL, $a.UNSUPPORTED, $a.LIKELY_BLOCKED

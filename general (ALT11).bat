@@ -15,7 +15,7 @@ set "LISTS=%~dp0lists\"
 set "LUA=%~dp0lua\"
 cd /d %BIN%
 
-start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2096,8443,%GameFilterTCP% --wf-udp-out=443,19294-19344,50000-50100,%GameFilterUDP% %YoutubeWSOptions% ^
+start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,1119,2053,2083,2087,2096,3724,8085,8086,8443,%GameFilterTCP% --wf-udp-out=443,19294-19344,50000-50100,%GameFilterUDP% %YoutubeWSOptions% ^
 
 --blob=zero4:0x00000000 ^
 
@@ -102,7 +102,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --new ^
 
 --name="GameFilter TCP" ^
---filter-tcp=%GameFilterTCP% ^
+--filter-tcp=1119,3724,8085,8086,%GameFilterTCP% ^
 --ipset="%LISTS%ipset-all.txt" ^
 --import=i ^
 --out-range=-n4 ^

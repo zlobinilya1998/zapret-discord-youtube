@@ -3,6 +3,7 @@
 # Format:
 #   KeyName = "https://host..."   -> Runs HTTP/TLS checks + ping
 #   KeyName = "PING:1.2.3.4"       -> Ping only
+#   KeyName = "TCP:host:port"      -> TCP connect check (for game/auth servers)
 #
 # Keys must be a single word (letters/digits/underscore), because the
 # script parses them as simple identifiers. You can add or remove lines.
@@ -32,3 +33,7 @@ CloudflareDNS1111     = "PING:1.1.1.1"
 CloudflareDNS1001     = "PING:1.0.0.1"
 GoogleDNS8888         = "PING:8.8.8.8"
 GoogleDNS8844         = "PING:8.8.4.4"
+
+### Whitemane (WoW private server)
+WhitemaneAuth         = "TCP:logon.gamefreedom.org:3724"
+WhitemaneWorld        = "TCP:51.77.216.61:8085"
