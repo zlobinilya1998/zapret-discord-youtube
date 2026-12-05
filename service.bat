@@ -37,6 +37,12 @@ if "%~1"=="load_wow" (
     exit /b
 )
 
+if "%~1"=="wow_realms" (
+    setlocal EnableDelayedExpansion
+    call :wow_realms_switch
+    exit /b
+)
+
 if "%~1"=="load_user_lists" (
     call :load_user_lists
     exit /b
@@ -106,12 +112,13 @@ echo.
 echo   :: TOOLS
 echo      12. Run Diagnostics
 echo      13. Run Tests
+echo      14. WoW Realm Modes
 echo.
 echo   ----------------------------------------
 echo      0. Exit
 echo.
 
-set /p "menu_choice=   Select option (0-13): "
+set /p "menu_choice=   Select option (0-14): "
 
 if "%menu_choice%"=="1" goto service_install
 if "%menu_choice%"=="2" goto service_remove
@@ -126,6 +133,7 @@ if "%menu_choice%"=="10" goto hosts_update
 if "%menu_choice%"=="11" goto service_check_updates
 if "%menu_choice%"=="12" goto service_diagnostics
 if "%menu_choice%"=="13" goto run_tests
+if "%menu_choice%"=="14" goto wow_realms_menu
 if "%menu_choice%"=="0" exit /b
 goto menu
 
@@ -321,6 +329,7 @@ for /f "usebackq tokens=*" %%a in ("!selectedFile!") do (
         set "line=!line:%%WF_UDP%%=%WF_UDP%!"
         set "line=!line:%%WOW_PORTS%%=%WOW_PORTS%!"
         set "line=!line:%%WOW_TCP_PORTS%%=%WOW_TCP_PORTS%!"
+        set "line=!line:%%WoWRealmProfile%%=%WoWRealmProfile%!"
         set "line=!line:%%WoWProfile%%=%WoWProfile%!"
         set "line=!line:%%YoutubeWSOptions%%=%YoutubeWSOptions%!"
         set "line=!line:%%YoutubeWSProfile%%=%YoutubeWSProfile%!"
@@ -891,17 +900,101 @@ exit /b
 :: WHITEMANE WOW ========================
 :wow_status
 :: Shared capture ports and profiles for every general*.bat and service install.
-set "WOW_PORTS=1119,3724,8085"
-:: Realm port observed in the 3.3.5 client; do not add it to UDP.
-set "WOW_TCP_PORTS=%WOW_PORTS%,40002"
+set "WOW_PORTS=1119,3724,8085,8086"
+:: Capture realm ports even with Game Filter disabled; IP-scoped profiles select the traffic.
+set "WOW_REALM_TCP_PORTS=1024-65535"
+set "WOW_TCP_PORTS=%WOW_PORTS%,%WOW_REALM_TCP_PORTS%"
 set "WF_TCP=80,443,2053,2083,2087,2096,8443,%WOW_TCP_PORTS%"
 if defined GameFilterTCP if not "%GameFilterTCP%"=="0" set "WF_TCP=%WF_TCP%,%GameFilterTCP%"
 set "WF_UDP=443,19294-19344,50000-50100,%WOW_PORTS%"
 if defined GameFilterUDP if not "%GameFilterUDP%"=="0" set "WF_UDP=%WF_UDP%,%GameFilterUDP%"
 
-:: Keep the dedicated profiles before the strategy-specific GameFilter profiles.
-set "WoWProfile=--name="Whitemane WoW TCP" --filter-tcp=%WOW_TCP_PORTS% --import=i --out-range=-n4 --payload=unknown --lua-desync=fake:blob=stun2:tcp_ts=-600000:repeats=8:payload=all --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8:payload=all --lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum:payload=all --new"
+:: Relative paths work from bin for both direct launch and service --chdir.
+:: Realm profiles precede all general strategies; legacy auth/UDP keep their old position.
+call :wow_realm_settings
+set "WoWRealmProfile="
+call :wow_realm_profile "Whitemane Gilneas TCP" "ipset-wow-gilneas.txt" "%WowGilneasMode%"
+call :wow_realm_profile "Whitemane Frostmourne TCP" "ipset-wow-frostmourne.txt" "%WowFrostmourneMode%"
+set "WoWProfile=--name="Whitemane WoW TCP" --filter-tcp=%WOW_PORTS% --import=i --out-range=-n4 --payload=unknown --lua-desync=fake:blob=stun2:tcp_ts=-600000:repeats=8:payload=all --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8:payload=all --lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum:payload=all --new"
 set "WoWProfile=%WoWProfile% --name="Whitemane WoW UDP" --filter-udp=%WOW_PORTS% --import=i --out-range=-n4 --payload=all --lua-desync=fake:blob=ACTIVE_GAME:repeats=10:payload=all --new"
+exit /b 0
+
+
+:wow_realm_settings
+set "WowRealmsFile=%~dp0utils\wow_realms.enabled"
+set "WowGilneasMode=passthrough"
+set "WowFrostmourneMode=passthrough"
+:: Only exact whitelisted values may enter batch commands. Missing/invalid settings use passthrough.
+for /f "tokens=2 delims==" %%A in ('findstr /i /x /c:"gilneas=passthrough" /c:"gilneas=syndata" /c:"gilneas=fake" "%WowRealmsFile%" 2^>nul') do set "WowGilneasMode=%%A"
+for /f "tokens=2 delims==" %%A in ('findstr /i /x /c:"frostmourne=passthrough" /c:"frostmourne=syndata" /c:"frostmourne=fake" "%WowRealmsFile%" 2^>nul') do set "WowFrostmourneMode=%%A"
+exit /b 0
+
+
+:wow_realm_profile
+:: Empty ipsets can mean any IP. Never build an unscoped realm profile by accident.
+findstr /r /c:"^[0-9]" "%~dp0lists\%~2" >nul 2>&1
+if errorlevel 1 (
+    echo [!] Skipping %~1: missing or empty lists\%~2.
+    exit /b 0
+)
+set "WowRealmActions="
+if /i "%~3"=="syndata" set "WowRealmActions=--lua-desync=syndata:blob=tls_4pda"
+if /i "%~3"=="fake" set "WowRealmActions=--out-range=-n4 --payload=unknown --lua-desync=fake:blob=stun2:tcp_ts=-600000:repeats=8:payload=all --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8:payload=all --lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum:payload=all"
+:: No Lua actions means pass unchanged, not fall through to later GameFilter rules.
+set "WoWRealmProfile=%WoWRealmProfile% --name="%~1" --filter-tcp=%WOW_REALM_TCP_PORTS% --ipset="..\lists\%~2" --import=i %WowRealmActions% --new"
+exit /b 0
+
+
+:wow_realms_menu
+call :wow_realms_switch
+goto menu
+
+
+:wow_realms_switch
+call :wow_realm_settings
+cls
+echo.
+echo   WoW realm TCP modes
+echo   1. Gilneas       [!WowGilneasMode!]
+echo   2. Frostmourne   [!WowFrostmourneMode!]
+echo   0. Back
+echo.
+set "WowRealmChoice="
+set /p "WowRealmChoice=Select realm (0-2): "
+if not defined WowRealmChoice exit /b 0
+if "!WowRealmChoice!"=="0" exit /b 0
+if not "!WowRealmChoice!"=="1" if not "!WowRealmChoice!"=="2" goto wow_realms_switch
+echo.
+echo   1. Passthrough - no packet changes
+echo   2. Syndata - TLS 4pda payload in SYN
+echo   3. Fake + multisplit - previous WoW strategy
+echo   0. Back
+echo.
+set "WowModeChoice="
+set /p "WowModeChoice=Select mode (0-3): "
+if not defined WowModeChoice exit /b 0
+set "WowSelectedMode="
+if "!WowModeChoice!"=="1" set "WowSelectedMode=passthrough"
+if "!WowModeChoice!"=="2" set "WowSelectedMode=syndata"
+if "!WowModeChoice!"=="3" set "WowSelectedMode=fake"
+if not defined WowSelectedMode goto wow_realms_switch
+if "!WowRealmChoice!"=="1" set "WowGilneasMode=!WowSelectedMode!"
+if "!WowRealmChoice!"=="2" set "WowFrostmourneMode=!WowSelectedMode!"
+call :save_wow_realm_settings
+if errorlevel 1 (
+    echo Could not save WoW realm modes.
+) else (
+    echo Saved. Restart the strategy or reinstall the service, then restart the game.
+)
+pause
+goto wow_realms_switch
+
+
+:save_wow_realm_settings
+>"%WowRealmsFile%" (
+    echo gilneas=%WowGilneasMode%
+    echo frostmourne=%WowFrostmourneMode%
+) || exit /b 1
 exit /b 0
 
 

@@ -34,6 +34,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=%WF_TCP% --wf-udp-out=%
 --import=i ^
 --new ^
 
+%WoWRealmProfile% ^
 %YoutubeWSProfile% ^
 --name="Domain Quic" ^
 --filter-udp=443 ^

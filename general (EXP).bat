@@ -33,6 +33,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=%WF_TCP% --wf-udp-out=%
 --hostlist-exclude="%LISTS%list-exclude.txt" --hostlist-exclude="%LISTS%list-exclude-user.txt" ^
 --new ^
 
+%WoWRealmProfile% ^
 %YoutubeWSProfile% ^
 --name="Domain Quic" ^
 --filter-l7=quic ^

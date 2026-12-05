@@ -1,0 +1,3 @@
+# Gilneas world endpoint observed during a successful VPN session, 2026-12-05.
+# Exact realm IPs only. Do not add auth/launcher addresses or whole hosting subnets.
+51.255.74.57
