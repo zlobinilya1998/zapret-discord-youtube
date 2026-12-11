@@ -1,0 +1,3 @@
+# Whitemane MoP 5.4.8 (18414): auth.gamefreedom.org.
+# Observed client TCP 1118 and launcher TCP 8081, 2026-12-11.
+51.255.87.230

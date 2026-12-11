@@ -39,8 +39,8 @@ function Get-RealmActions {
 
 function Get-ExpectedRealmProfile {
     param([string]$Realm, [string]$Mode)
-    $name = if ($Realm -eq "gilneas") { "Gilneas" } else { "Frostmourne" }
-    return Normalize-Args ('--name="Whitemane ' + $name + ' TCP" --filter-tcp=1024-65535 --ipset="..\lists\ipset-wow-' + $Realm + '.txt" --import=i ' + (Get-RealmActions $Mode) + ' --new')
+    $endpoint = $realmEndpoints[$Realm]
+    return Normalize-Args ('--name="' + $endpoint.Name + '" --filter-tcp=' + $endpoint.Ports + ' --ipset="..\lists\ipset-wow-' + $Realm + '.txt" --import=i ' + (Get-RealmActions $Mode) + ' --new')
 }
 
 # Reuse the actual install parser and subroutines, but bypass the menu and stop before sc/net.
@@ -53,16 +53,21 @@ if ($Quick) { $strategies = @($strategies | Where-Object { $_.Name -in @("genera
 $wowUdpPorts = "1119,3724,8085,8086"
 $wowRealmTcpPorts = "1024-65535"
 $wowTcpPorts = "$wowUdpPorts,$wowRealmTcpPorts"
+$realmEndpoints = [ordered]@{
+    gilneas = @{ Name = "Whitemane Gilneas TCP"; Ports = $wowRealmTcpPorts; IP = "51.255.74.57" }
+    frostmourne = @{ Name = "Whitemane Frostmourne TCP"; Ports = $wowRealmTcpPorts; IP = "51.77.216.61" }
+    "stormstout-auth" = @{ Name = "Whitemane Stormstout Auth TCP"; Ports = "1118,8081"; IP = "51.255.87.230" }
+    stormstout = @{ Name = "Whitemane Stormstout World TCP"; Ports = "8092"; IP = "37.187.147.93" }
+}
 
 New-Item -ItemType Directory -Path (Join-Path $sandbox "utils") | Out-Null
 try {
     Copy-Item -LiteralPath $servicePath -Destination (Join-Path $sandbox "service.bat")
     New-Item -ItemType Directory -Path (Join-Path $sandbox "lists") | Out-Null
-    foreach ($realm in @("gilneas", "frostmourne")) {
+    foreach ($realm in $realmEndpoints.Keys) {
         $listPath = Join-Path $rootDir "lists\ipset-wow-$realm.txt"
         $ips = @(Get-Content -LiteralPath $listPath | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith("#") })
-        $expectedIp = if ($realm -eq "gilneas") { "51.255.74.57" } else { "51.77.216.61" }
-        Assert-True ($ips.Count -eq 1 -and $ips[0] -eq $expectedIp) "Realm list must contain the observed exact IP, not auth/hosting subnets: $realm"
+        Assert-True ($ips.Count -eq 1 -and $ips[0] -eq $realmEndpoints[$realm].IP) "Endpoint list must contain only the observed exact IP: $realm"
         Copy-Item -LiteralPath $listPath -Destination (Join-Path $sandbox "lists")
     }
     Assert-True (Test-Path -LiteralPath (Join-Path $rootDir "bin\tls_clienthello_4pda_to.bin")) "Missing syndata blob"
@@ -75,6 +80,7 @@ try {
     $realmModes = @("passthrough", "syndata", "fake")
     $settingsPath = Join-Path $sandbox "utils\wow_realms.enabled"
     $realmPairs = New-Object 'Collections.Generic.HashSet[string]'
+    $stormstoutModes = New-Object 'Collections.Generic.HashSet[string]'
     $scenario = 0
     $checks = 0
     foreach ($gameMode in $gameModes) {
@@ -88,22 +94,31 @@ try {
             $pair = $scenario % 9
             $gilneasMode = $realmModes[[int][Math]::Floor($pair / 3)]
             $frostmourneMode = $realmModes[$pair % 3]
+            $stormstoutMode = $realmModes[($pair + 1) % 3]
             # Also exercise the longest profiles together with the longest YouTube mode.
             if ($gameMode -eq "all" -and $youtubeMode -eq "ws-fake") {
                 $gilneasMode = "fake"
                 $frostmourneMode = "fake"
+                $stormstoutMode = "fake"
             } elseif ($Quick -and $gameMode -eq "all" -and $youtubeMode -eq "ws-disorder") {
                 $gilneasMode = "fake"
                 $frostmourneMode = "syndata"
             }
             [void]$realmPairs.Add("$gilneasMode/$frostmourneMode")
+            [void]$stormstoutModes.Add($stormstoutMode)
             $scenario++
+            $expectedRealmProfiles = @(
+                Get-ExpectedRealmProfile "gilneas" $gilneasMode
+                Get-ExpectedRealmProfile "frostmourne" $frostmourneMode
+                Get-ExpectedRealmProfile "stormstout-auth" $stormstoutMode
+                Get-ExpectedRealmProfile "stormstout" $stormstoutMode
+            ) -join " "
             [IO.File]::WriteAllText($settingsPath,
-                "gilneas=$gilneasMode`r`nfrostmourne=$frostmourneMode`r`n", $utf8)
+                "gilneas=$gilneasMode`r`nfrostmourne=$frostmourneMode`r`nstormstout=$stormstoutMode`r`n", $utf8)
             [IO.File]::WriteAllText((Join-Path $sandbox "utils\youtube_ws.enabled"),
                 "mode=$youtubeMode`r`n", $utf8)
             foreach ($strategy in $strategies) {
-                $context = "$($strategy.Name), GameFilter=$gameMode, YouTube=$youtubeMode, Gilneas=$gilneasMode, Frostmourne=$frostmourneMode"
+                $context = "$($strategy.Name), GameFilter=$gameMode, YouTube=$youtubeMode, Gilneas=$gilneasMode, Frostmourne=$frostmourneMode, Stormstout=$stormstoutMode"
                 $source = [IO.File]::ReadAllText($strategy.FullName)
                 Assert-True ($source.Contains("call service.bat load_game_filter`r`ncall service.bat load_wow") -or
                     $source.Contains("call service.bat load_game_filter`ncall service.bat load_wow")) "Loader order: $context"
@@ -160,15 +175,15 @@ set "selectedFile=%~dp0strategy.bat"
                 Assert-True ($serviceArgs.Contains("--wf-tcp-out=80,443,2053,2083,2087,2096,8443,$wowTcpPorts,$tcpRange ")) "TCP capture ports: $context"
                 Assert-True ($serviceArgs.Contains("--wf-udp-out=443,19294-19344,50000-50100,$wowUdpPorts,$udpRange ")) "UDP capture ports: $context"
                 Assert-True ([regex]::Matches($serviceArgs, '--name="Whitemane WoW TCP"').Count -eq 1) "WoW TCP count: $context"
-                Assert-True ([regex]::Matches($serviceArgs, '--name="Whitemane Gilneas TCP"').Count -eq 1) "Gilneas profile count: $context"
-                Assert-True ([regex]::Matches($serviceArgs, '--name="Whitemane Frostmourne TCP"').Count -eq 1) "Frostmourne profile count: $context"
                 Assert-True ([regex]::Matches($serviceArgs, '--name="Whitemane WoW UDP"').Count -eq 1) "WoW UDP count: $context"
-                Assert-True ($serviceArgs.Contains((Get-ExpectedRealmProfile "gilneas" $gilneasMode))) "Gilneas IP/mode settings: $context"
-                Assert-True ($serviceArgs.Contains((Get-ExpectedRealmProfile "frostmourne" $frostmourneMode))) "Frostmourne IP/mode settings: $context"
+                foreach ($endpoint in $realmEndpoints.Values) {
+                    $profile = [regex]::Escape('--name="' + $endpoint.Name + '"')
+                    Assert-True ([regex]::Matches($serviceArgs, $profile).Count -eq 1) "$($endpoint.Name) profile count: $context"
+                }
+                Assert-True ($serviceArgs.Contains($expectedRealmProfiles)) "Realm IP/port/mode settings and order: $context"
                 Assert-True ($serviceArgs.Contains('--name="Whitemane WoW TCP" --filter-tcp=' + $wowUdpPorts + ' --import=i --out-range=-n4 --payload=unknown --lua-desync=fake:blob=stun2:tcp_ts=-600000:repeats=8:payload=all --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8:payload=all --lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum:payload=all --new')) "WoW auth TCP settings: $context"
                 Assert-True ($serviceArgs.Contains('--name="Whitemane WoW UDP" --filter-udp=' + $wowUdpPorts + ' --import=i --out-range=-n4 --payload=all --lua-desync=fake:blob=ACTIVE_GAME:repeats=10:payload=all --new')) "WoW UDP settings: $context"
-                Assert-True ($serviceArgs.IndexOf('--name="Whitemane Gilneas TCP"') -lt $serviceArgs.IndexOf('--name="Whitemane Frostmourne TCP"')) "Realm profile order: $context"
-                Assert-True ($serviceArgs.IndexOf('--name="Whitemane Frostmourne TCP"') -lt $serviceArgs.IndexOf('--name="Domain Quic"')) "Realm/general profile priority: $context"
+                Assert-True ($serviceArgs.IndexOf($expectedRealmProfiles) -lt $serviceArgs.IndexOf('--name="Domain Quic"')) "Realm/general profile priority: $context"
                 Assert-True ($serviceArgs.IndexOf('--name="Whitemane WoW TCP"') -lt $serviceArgs.IndexOf('--name="Whitemane WoW UDP"')) "WoW profile order: $context"
                 Assert-True ($serviceArgs.IndexOf('--name="Whitemane WoW UDP"') -lt $serviceArgs.IndexOf('--name="GameFilter TCP"')) "GameFilter priority: $context"
                 $checks++
@@ -177,6 +192,7 @@ set "selectedFile=%~dp0strategy.bat"
     }
 
     Assert-True ($realmPairs.Count -eq 9) "Not all independent realm-mode pairs were tested"
+    Assert-True ($stormstoutModes.Count -eq 3) "Not all Stormstout modes were tested"
 
     # Missing/zero GameFilter values must not produce trailing commas or stale capture ports.
     $probePath = Join-Path $sandbox "probe.bat"
@@ -205,18 +221,21 @@ exit /b 0
 cd /d "%~dp0"
 set "WowGilneasMode=fake"
 set "WowFrostmourneMode=fake"
+set "WowStormstoutMode=fake"
 call "%~dp0service.bat" load_wow
 set WowGilneasMode
 set WowFrostmourneMode
+set WowStormstoutMode
 set WoWRealmProfile
 exit /b 0
 '@
     $settingsCases = @(
-        @{ Name = "missing"; Text = $null; Gilneas = "passthrough"; Frostmourne = "passthrough" },
-        @{ Name = "invalid"; Text = "gilneas=unknown`r`nfrostmourne=`r`n"; Gilneas = "passthrough"; Frostmourne = "passthrough" },
-        @{ Name = "partial"; Text = "gilneas=syndata`r`nfrostmourne=unknown`r`n"; Gilneas = "syndata"; Frostmourne = "passthrough" },
-        @{ Name = "uppercase"; Text = "GILNEAS=SYNDATA`r`nFROSTMOURNE=FAKE`r`n"; Gilneas = "SYNDATA"; Frostmourne = "FAKE" },
-        @{ Name = "metacharacters"; Text = "gilneas=syndata&echo unsafe>injected.txt`r`nfrostmourne=%PATH%`r`n"; Gilneas = "passthrough"; Frostmourne = "passthrough" }
+        @{ Name = "missing"; Text = $null; Gilneas = "passthrough"; Frostmourne = "passthrough"; Stormstout = "passthrough" },
+        @{ Name = "invalid"; Text = "gilneas=unknown`r`nfrostmourne=`r`nstormstout=unknown`r`n"; Gilneas = "passthrough"; Frostmourne = "passthrough"; Stormstout = "passthrough" },
+        @{ Name = "partial"; Text = "gilneas=syndata`r`nfrostmourne=unknown`r`n"; Gilneas = "syndata"; Frostmourne = "passthrough"; Stormstout = "passthrough" },
+        @{ Name = "legacy"; Text = "gilneas=syndata`r`nfrostmourne=fake`r`n"; Gilneas = "syndata"; Frostmourne = "fake"; Stormstout = "passthrough" },
+        @{ Name = "uppercase"; Text = "GILNEAS=SYNDATA`r`nFROSTMOURNE=FAKE`r`nSTORMSTOUT=SYNDATA`r`n"; Gilneas = "SYNDATA"; Frostmourne = "FAKE"; Stormstout = "SYNDATA" },
+        @{ Name = "metacharacters"; Text = "gilneas=syndata&echo unsafe>injected.txt`r`nfrostmourne=%PATH%`r`nstormstout=fake&echo unsafe>injected.txt`r`n"; Gilneas = "passthrough"; Frostmourne = "passthrough"; Stormstout = "passthrough" }
     )
     foreach ($case in $settingsCases) {
         if ($null -eq $case.Text) {
@@ -228,9 +247,15 @@ exit /b 0
         Assert-True ($LASTEXITCODE -eq 0) "Settings probe failed: $($case.Name)"
         Assert-True ($probe -contains "WowGilneasMode=$($case.Gilneas)") "Gilneas settings fallback: $($case.Name)"
         Assert-True ($probe -contains "WowFrostmourneMode=$($case.Frostmourne)") "Frostmourne settings fallback: $($case.Name)"
+        Assert-True ($probe -contains "WowStormstoutMode=$($case.Stormstout)") "Stormstout settings fallback: $($case.Name)"
         $profiles = @($probe | Where-Object { $_ -like "WoWRealmProfile=*" })
         Assert-True ($profiles.Count -eq 1) "Missing realm profiles: $($case.Name)"
-        $expected = (Get-ExpectedRealmProfile "gilneas" $case.Gilneas) + " " + (Get-ExpectedRealmProfile "frostmourne" $case.Frostmourne)
+        $expected = @(
+            Get-ExpectedRealmProfile "gilneas" $case.Gilneas
+            Get-ExpectedRealmProfile "frostmourne" $case.Frostmourne
+            Get-ExpectedRealmProfile "stormstout-auth" $case.Stormstout
+            Get-ExpectedRealmProfile "stormstout" $case.Stormstout
+        ) -join " "
         Assert-True ((Normalize-Args $profiles[0].Substring("WoWRealmProfile=".Length)) -ceq $expected) "Realm settings leak/stale profile: $($case.Name)"
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $sandbox "injected.txt"))) "Unsafe settings executed"
     }
@@ -238,8 +263,13 @@ exit /b 0
     # Drive the actual menu with redirected file input, in the sandbox only.
     # A timeout prevents an accidental menu loop from blocking an offline test.
     $menuInput = Join-Path $sandbox "menu-input.txt"
-    foreach ($selection in @("1`r`n2`r`n`r`n0`r`n", "2`r`n3`r`n`r`n0`r`n")) {
-        [IO.File]::WriteAllText($menuInput, $selection, $utf8)
+    $selections = @(
+        @{ Input = "1`r`n2`r`n`r`n0`r`n"; Frostmourne = "passthrough"; Stormstout = "passthrough" },
+        @{ Input = "2`r`n3`r`n`r`n0`r`n"; Frostmourne = "fake"; Stormstout = "passthrough" },
+        @{ Input = "3`r`n3`r`n`r`n0`r`n"; Frostmourne = "fake"; Stormstout = "fake" }
+    )
+    foreach ($selection in $selections) {
+        [IO.File]::WriteAllText($menuInput, $selection.Input, $utf8)
         $startInfo = New-Object Diagnostics.ProcessStartInfo
         $startInfo.FileName = $env:ComSpec
         $startInfo.Arguments = '/d /c call "' + (Join-Path $sandbox "service.bat") + '" wow_realms < "' + $menuInput + '"'
@@ -262,28 +292,34 @@ exit /b 0
             Assert-True ($process.ExitCode -eq 0) "WoW realm menu failed: $($stderr.Result)"
             $saved = [IO.File]::ReadAllText($settingsPath)
             Assert-True ($saved -match '(?m)^gilneas=syndata\r?$') "Menu did not save/preserve Gilneas mode"
-            $expectedFrostmourne = if ($selection.StartsWith("1")) { "passthrough" } else { "fake" }
-            Assert-True ($saved -match "(?m)^frostmourne=$expectedFrostmourne\r?$") "Menu did not save/preserve Frostmourne mode"
+            Assert-True ($saved -match "(?m)^frostmourne=$($selection.Frostmourne)\r?$") "Menu did not save/preserve Frostmourne mode"
+            Assert-True ($saved -match "(?m)^stormstout=$($selection.Stormstout)\r?$") "Menu did not save/preserve Stormstout mode"
         } finally {
             $process.Dispose()
         }
     }
     # Empty/missing lists must not turn a realm strategy into an any-IP rule.
-    $gilneasList = Join-Path $sandbox "lists\ipset-wow-gilneas.txt"
-    [IO.File]::WriteAllText($gilneasList, "# no realm addresses`r`n", $utf8)
-    $probe = @(& $env:ComSpec /d /c "call `"$probePath`"" 2>&1)
-    Assert-True ($LASTEXITCODE -eq 0) "Empty realm list probe failed"
-    $profiles = @($probe | Where-Object { $_ -like "WoWRealmProfile=*" })
-    Assert-True ($profiles.Count -eq 1) "Missing remaining Frostmourne profile"
-    Assert-True ((Normalize-Args $profiles[0].Substring("WoWRealmProfile=".Length)) -ceq (Get-ExpectedRealmProfile "frostmourne" "fake")) "Empty Gilneas list became an any-IP rule"
-    Copy-Item -LiteralPath (Join-Path $rootDir "lists\ipset-wow-gilneas.txt") -Destination $gilneasList -Force
-    Remove-Item -LiteralPath (Join-Path $sandbox "lists\ipset-wow-frostmourne.txt")
-    $probe = @(& $env:ComSpec /d /c "call `"$probePath`"" 2>&1)
-    Assert-True ($LASTEXITCODE -eq 0) "Missing realm list probe failed"
-    $profiles = @($probe | Where-Object { $_ -like "WoWRealmProfile=*" })
-    Assert-True ($profiles.Count -eq 1) "Missing remaining Gilneas profile"
-    Assert-True ((Normalize-Args $profiles[0].Substring("WoWRealmProfile=".Length)) -ceq (Get-ExpectedRealmProfile "gilneas" "syndata")) "Missing Frostmourne list became an any-IP rule"
-    Write-Host "PASS: $($strategies.Count) strategies, $checks launch/service comparisons, 9 realm-mode pairs, missing/zero GameFilter, 5 settings fallback cases, menu persistence and empty/missing list guards"
+    $savedModes = [ordered]@{ gilneas = "syndata"; frostmourne = "fake"; "stormstout-auth" = "fake"; stormstout = "fake" }
+    foreach ($realm in $realmEndpoints.Keys) {
+        $listPath = Join-Path $sandbox "lists\ipset-wow-$realm.txt"
+        if ($realm -in @("gilneas", "stormstout-auth")) {
+            [IO.File]::WriteAllText($listPath, "# no endpoint addresses`r`n", $utf8)
+        } else {
+            Remove-Item -LiteralPath $listPath
+        }
+        $probe = @(& $env:ComSpec /d /c "call `"$probePath`"" 2>&1)
+        Assert-True ($LASTEXITCODE -eq 0) "Empty/missing list probe failed: $realm"
+        $profiles = @($probe | Where-Object { $_ -like "WoWRealmProfile=*" })
+        Assert-True ($profiles.Count -eq 1) "Missing remaining profiles: $realm"
+        $expected = @(
+            foreach ($otherRealm in $savedModes.Keys) {
+                if ($otherRealm -ne $realm) { Get-ExpectedRealmProfile $otherRealm $savedModes[$otherRealm] }
+            }
+        ) -join " "
+        Assert-True ((Normalize-Args $profiles[0].Substring("WoWRealmProfile=".Length)) -ceq $expected) "Empty/missing list was not skipped: $realm"
+        Copy-Item -LiteralPath (Join-Path $rootDir "lists\ipset-wow-$realm.txt") -Destination $listPath -Force
+    }
+    Write-Host "PASS: $($strategies.Count) strategies, $checks launch/service comparisons, 9 Gilneas/Frostmourne mode pairs, all Stormstout modes, missing/zero GameFilter, $($settingsCases.Count) settings fallback cases, menu persistence and empty/missing list guards"
 } finally {
     # Only delete this test's unique sandbox, never the caller's temp root.
     Remove-Item -LiteralPath $sandbox -Recurse -Force

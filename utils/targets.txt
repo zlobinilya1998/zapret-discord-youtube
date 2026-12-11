@@ -37,3 +37,5 @@ GoogleDNS8844         = "PING:8.8.4.4"
 ### Whitemane (WoW private server)
 WhitemaneAuth         = "TCP:logon.gamefreedom.org:3724"
 WhitemaneWorld        = "TCP:51.77.216.61:8085"
+StormstoutAuth        = "TCP:auth.gamefreedom.org:1118"
+StormstoutWorld       = "TCP:37.187.147.93:8092"

@@ -1,0 +1,3 @@
+# Stormstout PTR world endpoint observed during character login, 2026-12-11.
+# Exact realm IP only, TCP 8092.
+37.187.147.93
